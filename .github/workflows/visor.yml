@@ -32,6 +32,7 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) &&
        github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]') ||
       (github.event_name == 'issues' &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association)) ||
@@ -43,8 +44,23 @@ jobs:
       VISOR_PROVIDER: ${{ vars.VISOR_PROVIDER || 'tyk-bedrock' }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Verify the PR behind a review comment
+        id: comment_pr
+        if: github.event_name == 'issue_comment' && github.event.issue.pull_request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          allowed=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '
+            .head.repo.full_name == .base.repo.full_name and
+            .user.login != "dependabot[bot]" and
+            (.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR")')
+          echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
       - name: Check Visor provider settings
+        if: steps.comment_pr.outcome == 'skipped' || steps.comment_pr.outputs.allowed == 'true'
         id: visor_key
         shell: bash
         env:
@@ -92,7 +108,7 @@ jobs:
           esac
           dir=$(mktemp -d "$RUNNER_TEMP/visor-probe.XXXXXXXX")
           asset="probe-v0.6.0-rc348-${arch}-unknown-linux-musl"
-          curl -fsSL --retry 3 --max-time 60 "https://github.com/probelabs/probe/releases/download/v0.6.0-rc348/$asset.tar.gz" -o "$dir/probe.tar.gz"
+          curl -fsSL --retry 3 --retry-max-time 100 --max-time 60 "https://github.com/probelabs/probe/releases/download/v0.6.0-rc348/$asset.tar.gz" -o "$dir/probe.tar.gz"
           echo "$sha  $dir/probe.tar.gz" | sha256sum --check
           tar -xzf "$dir/probe.tar.gz" -C "$dir" --strip-components=1 "$asset/probe"
           "$dir/probe" --version
